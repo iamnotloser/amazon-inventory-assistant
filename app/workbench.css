@@ -1,0 +1,25 @@
+/* Shared workbench styling, scoped away from the login screen. */
+.shell{--ink:#17342f;--muted:#647b72;--line:#e0e9e3;background:#f3f6f4;color:var(--ink);font-family:Inter,"Microsoft YaHei",sans-serif}
+.shell .side{width:230px;background:#123b32;padding:32px 16px 24px}
+.shell .brand{padding:0 10px 46px;letter-spacing:1px;font-size:17px}
+.shell .brandmark{width:40px;height:40px;border-radius:12px;background:#a7d7bc;font-size:23px}
+.shell .navlabel{padding-left:14px;font-weight:700;color:#a4c8b9}
+.shell .nav{display:flex;align-items:center;min-height:46px;margin-bottom:5px;padding:11px 14px;color:#d1e2d8;font-size:13px;transition:background .16s ease,color .16s ease}
+.shell .nav.active{background:#2c6655;color:#fff;font-weight:700;box-shadow:inset 3px 0 #9de0b5}
+.shell .nav:hover{background:#25584a;color:#fff}
+.shell .nav:focus-visible,.shell .metric:focus-visible{outline:3px solid #82cdaa;outline-offset:2px}
+.shell .sidefoot{color:#c6dfd1}.shell .sidefoot span{color:#a3c0b0}
+.shell .main{margin-left:230px;padding:36px clamp(22px,3.4vw,52px) 28px;max-width:none}
+.shell .top{min-height:68px;align-items:center}.shell .eyebrow{color:#5d8171;letter-spacing:1.5px}.shell .top h1{margin:7px 0 8px;font-size:27px;font-weight:700;letter-spacing:.01em}.shell .top p,.shell .panelhead p{font-size:13px;color:#697f76;line-height:1.6}
+.shell .topright{padding:8px 10px;background:#fff;border:1px solid var(--line);border-radius:12px;color:#4f6a5f}
+.shell .banner{margin:25px 0 22px;background:#eaf5ee;border:1px solid #d2e9db;border-radius:12px;padding:13px 17px;color:#2c7056}
+.shell .banner small{color:#547b68;font-size:12px;line-height:1.5}
+.shell .metrics{gap:14px;margin-bottom:20px}.shell .metric{position:relative;min-height:130px;border:1px solid var(--line);border-radius:13px;padding:20px 21px;background:#fff;text-align:left;cursor:pointer;box-shadow:0 5px 20px rgba(23,52,47,.025);transition:border-color .16s ease,box-shadow .16s ease}
+.shell .metric:hover{border-color:#9bcbb2;box-shadow:0 6px 24px rgba(23,52,47,.07)}.shell .metric.metric-active{border-color:#438c70;box-shadow:inset 0 0 0 1px #438c70}.shell .metric span,.shell .metric em{color:#687f75;font-size:12px}.shell .metric strong{font-size:30px;margin:5px 0;color:#183e34}.shell .metric strong.red{color:#c95249}.shell .metric strong.orange{color:#b87521}
+.shell .panel{border:1px solid var(--line);border-radius:14px;padding:24px;background:#fff;box-shadow:0 5px 20px rgba(23,52,47,.025)}.shell .panelhead{margin-bottom:21px}.shell .panelhead h2{font-size:17px;color:#183b31;margin-bottom:5px}.shell .filters{flex-wrap:wrap}.shell .active-filter{padding:11px 0 13px;color:#62786e;font-size:12px}
+.shell .ant-table-wrapper .ant-table{font-size:13px}.shell .ant-table-wrapper .ant-table-thead>tr>th{background:#f5f8f6;color:#576f65;font-size:12px;font-weight:600}.shell .ant-table-wrapper .ant-table-tbody>tr>td{border-color:#edf2ee;padding-top:15px;padding-bottom:15px}.shell .ant-table-wrapper .ant-table-tbody>tr:hover>td{background:#f7fbf8!important}
+.shell .access-panel{max-width:1200px}.shell .access-fields{gap:18px;margin-top:25px}.shell .access-fields label,.shell .access-products>label{color:#365b4d;font-size:13px}.shell .access-fields .ant-select,.shell .access-products .ant-select{margin-top:9px}.shell .access-products{margin-top:22px}.shell .access-selected{margin-top:28px;padding-top:22px}.shell .access-selected-head{margin-bottom:17px}.shell .access-list{border-color:#e1ebe4}.shell .access-list li{padding:14px 16px}.shell .access-list li:hover{background:#f8fbf9}.shell .access-empty{padding:26px;text-align:center;background:#f6f9f7;color:#617d6f}
+.shell footer{padding:6px 0;color:#71877d}.shell footer span{color:#71877d}
+@media(max-width:950px){.shell .side{position:static;width:auto;min-height:0;flex-direction:row;padding:10px;overflow-x:auto}.shell .side .brand,.shell .side .navlabel,.shell .side .sidefoot{display:none}.shell .side .nav{flex:0 0 auto;margin:0;padding:10px}.shell .main{margin-left:0;padding:24px 18px}.shell .top{align-items:flex-start}.shell .topright{flex-wrap:wrap}.shell .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.shell .main{padding:20px 14px}.shell .top{flex-wrap:wrap}.shell .top h1{font-size:23px}.shell .panel{padding:18px}.shell .metric{min-height:115px;padding:16px}.shell .filters{width:100%}.shell .topright{padding:6px}.shell .access-selected-head{align-items:flex-start}}
+@media(prefers-reduced-motion:reduce){.shell .nav,.shell .metric{transition:none}}
