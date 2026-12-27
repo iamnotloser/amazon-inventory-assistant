@@ -1,0 +1,10 @@
+'use client';
+import {useState} from 'react';
+import {Alert, Button, Input, Select} from 'antd';
+
+type Space={id:string;name:string;role:'admin'|'user'};
+export default function WorkspacePicker({spaces,onReady}:{spaces:Space[];onReady:()=>void}){
+ const [name,setName]=useState(''),[token,setToken]=useState(''),[choice,setChoice]=useState<string>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function action(path:string,body:object){setBusy(true);setError('');try{const r=await fetch('/api/workspaces'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok){const x=await r.json();throw Error(typeof x.detail==='string'?x.detail:'操作失败')}onReady()}catch(e){setError(e instanceof Error?e.message:'操作失败')}finally{setBusy(false)}}
+ return <main className="space-page"><div className="space-card"><div className="space-logo">▦ <strong>STOCKWISE</strong></div><h1>选择企业空间</h1><p>每个空间拥有独立的模拟店铺、商品和成员。</p>{error&&<Alert type="error" showIcon message={error}/>}{spaces.length>0&&<section><h2>进入已有空间</h2><Select aria-label="选择企业空间" placeholder="选择空间" value={choice} onChange={setChoice} options={spaces.map(s=>({value:s.id,label:`${s.name} · ${s.role==='admin'?'管理员':'员工'}`}))}/><Button disabled={!choice} loading={busy} onClick={()=>action('/switch',{workspace_id:choice})}>进入空间</Button></section>}<section><h2>创建模拟空间</h2><p>创建后你是该空间的管理员，可以邀请员工。</p><Input aria-label="空间名称" maxLength={80} value={name} onChange={e=>setName(e.target.value)} placeholder="例如：我的跨境电商团队"/><Button type="primary" disabled={!name.trim()} loading={busy} onClick={()=>action('',{name})}>创建空间</Button></section><section><h2>加入已有空间</h2><p>输入管理员提供的一次性邀请码。</p><Input aria-label="邀请码" value={token} onChange={e=>setToken(e.target.value)} placeholder="粘贴邀请码"/><Button disabled={!token.trim()} loading={busy} onClick={()=>action('/join',{token:token.trim()})}>加入空间</Button></section><Button type="link" onClick={async()=>{await fetch('/api/auth/logout',{method:'POST'});window.location.reload()}}>退出登录</Button></div></main>
+}

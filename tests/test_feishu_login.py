@@ -22,19 +22,28 @@ class FeishuLoginTest(unittest.TestCase):
         with self.assertRaises(HTTPException):login.callback('code','correct','flow')
     @patch('backend.feishu_login.OAuth2Client')
     @patch('backend.feishu_login.settings')
-    def test_only_verified_admin_can_bind_tenant(self,settings,factory):
+    def test_any_account_can_login_and_admin_binds_tenant(self,settings,factory):
         settings.return_value=self.config
         client=factory.return_value.__enter__.return_value
         client.fetch_token.return_value={'access_token':'token'}
-        client.get.return_value.json.return_value={'code':0,'data':{'open_id':'other','tenant_key':'tenant'}}
+        db.write('items',{'items':[{'shop':'模拟店铺 B','site':'美国','sku':'DEMO-201'},{'shop':'模拟店铺','site':'美国','sku':'DEMO-101'}]})
+        client.get.return_value.json.return_value={'code':0,'data':{'open_id':'other','tenant_key':'tenant','name':'新成员'}}
         login.flows['one']={'state':'s','verifier':'v','expires':time.time()+30}
-        with self.assertRaises(HTTPException):login.callback('code','s','one')
+        response=login.callback('code','s','one')
+        self.assertEqual(response.status_code,303)
         self.assertIsNone(db.read('feishu_trusted_tenant'))
+        self.assertEqual(db.read('feishu_users')['other']['role'],'user')
+        self.assertIsNone(db.read('feishu_assignments'))
+        # 管理员清空分配后再次登录，不应重新塞回默认商品
+        db.write('feishu_assignments',{'tenant|other':[]})
+        login.flows['three']={'state':'s','verifier':'v','expires':time.time()+30}
+        login.callback('code','s','three')
+        self.assertEqual(db.read('feishu_assignments')['tenant|other'],[])
         client.get.return_value.json.return_value={'code':0,'data':{'open_id':'admin','tenant_key':'tenant'}}
         login.flows['two']={'state':'s','verifier':'v','expires':time.time()+30}
         response=login.callback('code','s','two')
         self.assertEqual(response.status_code,303)
         self.assertEqual(db.read('feishu_trusted_tenant'),{'tenant':'tenant'})
-        self.assertEqual(len(login.sessions),1)
+        self.assertEqual(len(login.sessions),3)
 
 if __name__=='__main__':unittest.main()

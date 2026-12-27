@@ -17,7 +17,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def config():
     values = {**dotenv_values(Path(__file__).resolve().parent.parent / '.env'), **os.environ}
-    return {k: values.get(k, '') for k in ('FEISHU_ENABLED','FEISHU_APP_ID','FEISHU_APP_SECRET','FEISHU_RECEIVE_OPEN_ID','FEISHU_REMINDER_TIME','FEISHU_TIMEZONE','FEISHU_APP_URL')}
+    return {k: values.get(k, '') for k in ('FEISHU_ENABLED','FEISHU_APP_ID','FEISHU_APP_SECRET','FEISHU_RECEIVE_OPEN_ID','FEISHU_REMINDER_TIME','FEISHU_TIMEZONE','FEISHU_APP_URL','FEISHU_TENANT_KEY')}
 
 def status():
     c=config()
@@ -36,7 +36,7 @@ def make_message(rows, day, app_url=''):
     for r in selected:
         x=r['result']
         qty=lambda k: str(x[k]) if x.get(k) is not None else '待确认'
-        lines.append(f"{r['sku']}｜{r['site']}｜{x['status']}\n建议采购：{qty('purchase_qty')} 件；建议发货：{qty('ship_qty')} 件\n发货时间：{x.get('ship_timing','待确认')} {x.get('ship_deadline') or ''}".strip())
+        lines.append(f"{r.get('shop','')}｜{r['sku']}｜{r['site']}｜{x['status']}\n建议采购：{qty('purchase_qty')} 件；建议发货：{qty('ship_qty')} 件\n发货时间：{x.get('ship_timing','待确认')} {x.get('ship_deadline') or ''}".strip('｜ '))
     if unknown: lines.append(f'另有 {len(unknown)} 条商品数据待确认，暂无法判断。')
     if app_url.startswith(('https://','http://')): lines.append(f'查看工作台：{app_url}')
     lines.append('以上为模拟数据与规则建议，请人工核对。')

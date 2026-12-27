@@ -1,3 +1,6 @@
+import os
+import time
+from typing import Literal
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -9,10 +12,12 @@ from .engine import forecast
 from .rules import resolve_params
 from .shipping import DEFAULT_CHANNELS, compare_channels, separate_countries
 from .llm import AssistantError, ask_inventory
-from .feishu import status as reminder_status
+from .feishu import config as feishu_config
+from .personal_reminders import setting_for, scheduler_active
 from .multi_demo import router as multi_demo_router
-from .feishu_login import router as feishu_login_router
+from .feishu_login import router as feishu_login_router, settings as login_settings, sessions, lock
 from .authorization import require_session, authorized_rows
+from . import workspaces as ws
 
 @asynccontextmanager
 async def lifespan(app):
@@ -28,7 +33,8 @@ async def lifespan(app):
 app = FastAPI(title='库存与补货决策系统（模拟）', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(multi_demo_router)
 app.include_router(feishu_login_router)
-app.add_middleware(CORSMiddleware, allow_origins=['http://127.0.0.1:3100'], allow_methods=['*'], allow_headers=['*'])
+APP_ORIGIN = os.getenv('APP_ORIGIN', 'http://127.0.0.1:3100').rstrip('/')
+app.add_middleware(CORSMiddleware, allow_origins=[APP_ORIGIN], allow_methods=['*'], allow_headers=['*'])
 
 @app.middleware('http')
 async def guard_api(request: Request, call_next):
@@ -36,8 +42,13 @@ async def guard_api(request: Request, call_next):
     if path.startswith('/api/multi-demo'):
         return JSONResponse({'detail':'模拟身份入口已关闭'},status_code=404)
     if path.startswith('/api/') and path not in ('/api/auth/login','/api/auth/callback','/api/auth/me'):
-        if request.method not in ('GET','HEAD','OPTIONS') and request.headers.get('origin') != 'http://127.0.0.1:3100':
+        if request.method not in ('GET','HEAD','OPTIONS') and request.headers.get('origin') != APP_ORIGIN:
             return JSONResponse({'detail':'请求来源无效'},status_code=403)
+        if path.startswith('/api/workspaces'):
+            with lock: identity=sessions.get(request.cookies.get('feishu_session',''))
+            if not identity or identity['expires']<=time.time(): return JSONResponse({'detail':'请先登录飞书'},status_code=401)
+            request.state.identity=identity
+            return await call_next(request)
         try: user=require_session(request)
         except HTTPException as exc: return JSONResponse({'detail':exc.detail},status_code=exc.status_code)
         request.state.user=user
@@ -62,6 +73,53 @@ class AccessKey(BaseModel):
 class UserAccess(BaseModel):
     open_id:str = Field(min_length=1,max_length=200)
     items:list[AccessKey] = Field(max_length=5000)
+
+class UserReminder(BaseModel):
+    open_id:str = Field(min_length=1,max_length=200)
+    enabled:bool
+    time:str = Field(pattern=r'^([01]\d|2[0-3]):[0-5]\d$')
+
+class UserRole(BaseModel):
+    open_id:str = Field(min_length=1,max_length=200)
+    role:Literal['admin','user']
+
+class WorkspaceName(BaseModel):
+    name:str = Field(min_length=1,max_length=80)
+class WorkspaceToken(BaseModel):
+    token:str = Field(min_length=16,max_length=128)
+class WorkspaceChoice(BaseModel):
+    workspace_id:str = Field(min_length=1,max_length=36)
+
+@app.get('/api/workspaces')
+def list_workspaces(request:Request):
+    return {'workspaces':ws.memberships(request.state.identity['open_id'])}
+
+@app.post('/api/workspaces')
+def create_workspace(body:WorkspaceName,request:Request):
+    name=body.name.strip()
+    if not name: raise HTTPException(400,'请输入空间名称')
+    workspace=ws.create(request.state.identity['open_id'],name)
+    with lock: request.state.identity['workspace_id']=workspace
+    return {'workspace_id':workspace}
+
+@app.post('/api/workspaces/switch')
+def switch_workspace(body:WorkspaceChoice,request:Request):
+    if not any(x['id']==body.workspace_id for x in ws.memberships(request.state.identity['open_id'])):
+        raise HTTPException(403,'无权访问该空间')
+    with lock: request.state.identity['workspace_id']=body.workspace_id
+    return {'ok':True}
+
+@app.post('/api/workspaces/invite')
+def create_invite(request:Request):
+    user=require_session(request)
+    if not user['admin']: raise HTTPException(403,'仅管理员可邀请成员')
+    return {'token':ws.invite(user['workspace_id']),'expires_in':86400}
+
+@app.post('/api/workspaces/join')
+def join_workspace(body:WorkspaceToken,request:Request):
+    workspace=ws.join(request.state.identity['open_id'],body.token)
+    with lock: request.state.identity['workspace_id']=workspace
+    return {'workspace_id':workspace}
 
 class Channel(BaseModel):
     id: str = Field(min_length=1, max_length=80)
@@ -90,12 +148,12 @@ class RuleOverrides(BaseModel):
     target_days: int | None = Field(default=None, ge=1, le=365, strict=True)
     horizon: int | None = Field(default=None, ge=1, le=730, strict=True)
 
-def all_rows():
-    params = db.read('params', DEFAULTS)
-    rules = db.read('rules', {'sites': {}, 'skus': {}})
-    channels = separate_countries(db.read('channels', {'channels': DEFAULT_CHANNELS})['channels'])
+def all_rows(workspace):
+    params = ws.read(workspace, 'params', DEFAULTS)
+    rules = ws.read(workspace, 'rules', {'sites': {}, 'skus': {}})
+    channels = separate_countries(ws.read(workspace, 'channels', {'channels': DEFAULT_CHANNELS})['channels'])
     rows = []
-    for item in db.read('items', {'items':[]})['items']:
+    for item in ws.read(workspace, 'items', {'items':[]})['items']:
         effective, sources = resolve_params(params, rules, item)
         result = forecast(item, effective)
         rows.append({**item, 'effective_params': effective, 'param_sources': sources, 'result': result,
@@ -103,45 +161,66 @@ def all_rows():
     return rows
 
 @app.get('/api/items')
-def items(request:Request): return {'mode':'模拟数据', 'items':authorized_rows(request.state.user,all_rows())}
+def items(request:Request): return {'mode':'模拟数据', 'items':authorized_rows(request.state.user,all_rows(request.state.user['workspace_id']))}
 
 @app.get('/api/access/users')
 def access_users(request:Request):
-    tenant=request.state.user['tenant']
+    workspace=request.state.user['workspace_id']
+    with db.Session() as session:
+        members=session.query(db.WorkspaceMember).filter_by(workspace_id=workspace).all()
+        roles={m.open_id:m.role for m in members}
     users=db.read('feishu_users',{})
-    assignments=db.read('feishu_assignments',{})
-    return {'users':[{'open_id':uid,'name':u['name'],'items':assignments.get(tenant+'|'+uid,[])} for uid,u in users.items() if u.get('tenant')==tenant and uid!=request.state.user['open_id']], 'items':all_rows(), 'source':'手动分配的模拟数据'}
+    assignments=ws.read(workspace,'assignments',{})
+    return {'users':[{'open_id':uid,'name':users.get(uid,{}).get('name','飞书用户'),'role':role,'items':assignments.get(uid,[]),'reminder':{'enabled':False,'time':'09:00','timezone':'Asia/Shanghai','last_run':None}} for uid,role in roles.items() if uid!=request.state.user['open_id']], 'items':all_rows(workspace), 'source':'模拟数据', 'scheduler_active':False}
+
+@app.put('/api/access/role')
+def set_role(body:UserRole,request:Request):
+    workspace=request.state.user['workspace_id']
+    if body.open_id==request.state.user['open_id']: raise HTTPException(400,'不能修改自己的角色')
+    with db.Session.begin() as session:
+        member=session.get(db.WorkspaceMember,(workspace,body.open_id))
+        if not member: raise HTTPException(404,'该成员不属于当前空间')
+        owner=session.get(db.Workspace,workspace)
+        if owner.owner_id==body.open_id: raise HTTPException(400,'不能修改空间创建者的角色')
+        member.role=body.role
+    return {'ok':True,'role':body.role}
+
+@app.put('/api/access/reminder')
+def set_user_reminder(body:UserReminder,request:Request):
+    raise HTTPException(409,'企业空间的定时提醒尚未接入')
 
 @app.put('/api/access/assignments')
 def set_access(body:UserAccess,request:Request):
-    tenant=request.state.user['tenant']
-    users=db.read('feishu_users',{})
-    if body.open_id==request.state.user['open_id'] or users.get(body.open_id,{}).get('tenant')!=tenant: raise HTTPException(400,'只能分配给已登录过的同企业成员')
-    valid={(r['shop'],r['site'],r['sku']) for r in all_rows()}
+    workspace=request.state.user['workspace_id']
+    if body.open_id==request.state.user['open_id']: raise HTTPException(400,'不能修改自己的分配')
+    with db.Session() as session:
+        if not session.get(db.WorkspaceMember,(workspace,body.open_id)): raise HTTPException(404,'该成员不属于当前空间')
+    valid={(r['shop'],r['site'],r['sku']) for r in all_rows(workspace)}
     selected=[(x.shop,x.site,x.sku) for x in body.items]
-    if len(set(selected))!=len(selected) or any(x not in valid for x in selected):raise HTTPException(400,'商品不存在或重复')
-    assignments=db.read('feishu_assignments',{})
-    assignments[tenant+'|'+body.open_id]=[x.model_dump() for x in body.items]
-    db.write('feishu_assignments',assignments)
+    if len(set(selected))!=len(selected) or any(x not in valid for x in selected): raise HTTPException(400,'商品不存在或重复')
+    assignments=ws.read(workspace,'assignments',{})
+    assignments[body.open_id]=[x.model_dump() for x in body.items]
+    ws.write(workspace,'assignments',assignments)
     return {'ok':True}
 @app.get('/api/params')
-def params(): return db.read('params', DEFAULTS)
+def params(request:Request): return ws.read(request.state.user['workspace_id'], 'params', DEFAULTS)
 @app.get('/api/channels')
-def get_channels(): return {'channels': separate_countries(db.read('channels', {'channels': DEFAULT_CHANNELS})['channels'])}
+def get_channels(request:Request): return {'channels': separate_countries(ws.read(request.state.user['workspace_id'], 'channels', {'channels': DEFAULT_CHANNELS})['channels'])}
 @app.put('/api/channels')
-def update_channels(value: Channels):
-    data = value.model_dump(); db.write('channels', data); return data
+def update_channels(value: Channels, request:Request):
+    data = value.model_dump(); ws.write(request.state.user['workspace_id'], 'channels', data); return data
 @app.put('/api/params')
-def update_params(value: Params):
-    data = value.model_dump(); db.write('params', data); return data
+def update_params(value: Params, request:Request):
+    data = value.model_dump(); ws.write(request.state.user['workspace_id'], 'params', data); return data
 @app.get('/api/rules')
-def get_rules(): return db.read('rules', {'sites': {}, 'skus': {}})
+def get_rules(request:Request): return ws.read(request.state.user['workspace_id'], 'rules', {'sites': {}, 'skus': {}})
 @app.put('/api/site-rules/{site}/{sku}')
-def update_site_sku_rule(site: str, sku: str, value: RuleOverrides):
-    items = db.read('items', {'items': []})['items']
+def update_site_sku_rule(site: str, sku: str, value: RuleOverrides, request:Request):
+    workspace=request.state.user['workspace_id']
+    items = ws.read(workspace, 'items', {'items': []})['items']
     if not any(item['site'] == site and item['sku'] == sku for item in items):
         raise HTTPException(404, '该站点下找不到指定 SKU')
-    rules = db.read('rules', {'sites': {}, 'skus': {}})
+    rules = ws.read(workspace, 'rules', {'sites': {}, 'skus': {}})
     grouped = rules.setdefault('site_skus', {})
     changes = value.model_dump(exclude_none=True)
     if changes:
@@ -149,34 +228,37 @@ def update_site_sku_rule(site: str, sku: str, value: RuleOverrides):
     elif site in grouped:
         grouped[site].pop(sku, None)
         if not grouped[site]: del grouped[site]
-    db.write('rules', rules)
+    ws.write(workspace, 'rules', rules)
     return rules
 @app.put('/api/rules/{kind}/{identifier}')
-def update_rule(kind: str, identifier: str, value: RuleOverrides):
+def update_rule(kind: str, identifier: str, value: RuleOverrides, request:Request):
+    workspace=request.state.user['workspace_id']
     if kind not in ('sites', 'skus'):
         raise HTTPException(400, '规则类型无效')
-    items = db.read('items', {'items': []})['items']
+    items = ws.read(workspace, 'items', {'items': []})['items']
     field = 'site' if kind == 'sites' else 'sku'
     if identifier not in {item[field] for item in items}:
         raise HTTPException(404, '找不到指定站点或 SKU')
-    rules = db.read('rules', {'sites': {}, 'skus': {}})
+    rules = ws.read(workspace, 'rules', {'sites': {}, 'skus': {}})
     changes = value.model_dump(exclude_none=True)
     if changes: rules[kind][identifier] = changes
     else: rules[kind].pop(identifier, None)
-    db.write('rules', rules)
+    ws.write(workspace, 'rules', rules)
     return rules
 @app.get('/api/items/{sku}/{site}')
 def item(sku:str, site:str, request:Request):
-    row = next((x for x in authorized_rows(request.state.user,all_rows()) if x['sku']==sku and x['site']==site),None)
+    row = next((x for x in authorized_rows(request.state.user,all_rows(request.state.user['workspace_id'])) if x['sku']==sku and x['site']==site),None)
     if not row: raise HTTPException(404,'未找到商品')
     return row
 @app.get('/api/reminder')
 def reminder(request:Request):
-    selected = [x for x in authorized_rows(request.state.user,all_rows()) if x['result']['status'] in ('需立即关注','需要备货')]
-    return {'mode':'模拟数据预览', 'schedule':'每天 09:00', 'items':[{'sku':x['sku'],'site':x['site'],'status':x['result']['status'],'purchase':x['result'].get('purchase_qty'),'ship':x['result'].get('ship_qty')} for x in selected], 'configuration':reminder_status()}
+    selected = [x for x in authorized_rows(request.state.user,all_rows(request.state.user['workspace_id'])) if x['result']['status'] in ('需立即关注','需要备货')]
+    configuration={'enabled':False,'configured':False,'scheduler_active':False,'time':'09:00','timezone':'Asia/Shanghai','last_run':None}
+    return {'mode':'空间模拟预览', 'schedule':'暂未启用', 'items':[{'sku':x['sku'],'site':x['site'],'status':x['result']['status'],'purchase':x['result'].get('purchase_qty'),'ship':x['result'].get('ship_qty')} for x in selected], 'configuration':configuration}
+
 @app.post('/api/agent')
 def agent(body: Question, request:Request):
     try:
-        return {'mode':'大模型查询 · 模拟数据', 'answer':ask_inventory(body.question, authorized_rows(request.state.user,all_rows()))}
+        return {'mode':'大模型查询 · 模拟数据', 'answer':ask_inventory(body.question, authorized_rows(request.state.user,all_rows(request.state.user['workspace_id'])))}
     except AssistantError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from None

@@ -1,18 +1,15 @@
-"""Run separately from web workers; after restart, a missed reminder is attempted once that day."""
+"""Run separately from web workers for enabled employee reminders."""
 import logging
 import time
+from datetime import datetime, timezone
 from . import db
-from .feishu import ReminderError
+from .main import all_rows
+from .personal_reminders import process_due
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
-db.initialize()
-while True:
-    try:
-        # The legacy single-recipient sender is intentionally disabled until
-        # reminders are generated and deduplicated per authenticated recipient.
-        logging.info('多人权限模式：真实提醒暂停，等待逐人发送功能')
-    except ReminderError as exc:
-        logging.warning('%s',exc)
-    except Exception:
-        logging.exception('提醒任务异常')
-    time.sleep(30)
+def main():
+    db.initialize()
+    logging.warning('企业空间隔离改造期间，原定时提醒已暂停')
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,53 @@
+services:
+  inventory-api:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    image: amazon-inventory-assistant-api:latest
+    container_name: inventory-api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Shanghai
+      DATABASE_URL: sqlite:////data/stock_planner.db
+    volumes:
+      - inventory-data:/data
+    networks:
+      - web
+
+  inventory-scheduler:
+    image: amazon-inventory-assistant-api:latest
+    container_name: inventory-scheduler
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Shanghai
+      DATABASE_URL: sqlite:////data/stock_planner.db
+    volumes:
+      - inventory-data:/data
+    command: ["python", "-m", "backend.scheduler"]
+    depends_on:
+      - inventory-api
+    networks:
+      - web
+
+  inventory-web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        BACKEND_URL: http://inventory-api:18000
+    image: amazon-inventory-assistant-web:latest
+    container_name: inventory-web
+    restart: unless-stopped
+    depends_on:
+      - inventory-api
+    networks:
+      - web
+
+networks:
+  web:
+    external: true
+
+volumes:
+  inventory-data:

@@ -25,9 +25,12 @@ def settings():
     c={**dotenv_values(Path(__file__).resolve().parent.parent/'.env'),**os.environ}
     names=('FEISHU_APP_ID','FEISHU_APP_SECRET','FEISHU_ADMIN_OPEN_ID','FEISHU_REDIRECT_URI')
     if any(not c.get(x) for x in names): raise HTTPException(503,'飞书登录配置不完整')
+    origin=(c.get('APP_ORIGIN') or 'http://127.0.0.1:3100').rstrip('/')
+    expected=origin+'/api/auth/callback'
     u=urlsplit(c['FEISHU_REDIRECT_URI'])
-    if (u.scheme,u.hostname,u.port,u.path)!=('http','127.0.0.1',3100,'/api/auth/callback') or u.query or u.fragment or u.username:
-        raise HTTPException(503,'当前仅支持指定本机回调地址')
+    if c['FEISHU_REDIRECT_URI']!=expected or u.query or u.fragment or u.username or (u.scheme not in ('http','https')):
+        raise HTTPException(503,'回调地址必须与 APP_ORIGIN 一致')
+    c['_secure']=origin.startswith('https://')
     return c
 
 @router.get('/login')
@@ -41,7 +44,7 @@ def login():
         for key in [k for k,v in flows.items() if v['expires']<=now]: flows.pop(key,None)
         flows[nonce]={'state':state,'verifier':verifier,'expires':now+300}
     response=RedirectResponse(url,status_code=302,headers={'Cache-Control':'no-store'})
-    response.set_cookie('feishu_flow',nonce,httponly=True,samesite='lax',max_age=300,path='/api/auth/callback')
+    response.set_cookie('feishu_flow',nonce,httponly=True,samesite='lax',max_age=300,path='/api/auth/callback',secure=bool(c.get('_secure')))
     return response
 
 @router.get('/callback')
@@ -61,32 +64,34 @@ def callback(code:str='',state:str='',feishu_flow:str|None=Cookie(None)):
         if payload.get('code') != 0 or not profile.get('open_id') or not profile.get('tenant_key'): raise ValueError()
     except (httpx.HTTPError,OAuthError,ValueError,KeyError,TypeError):
         raise HTTPException(502,'飞书身份验证失败，请检查应用配置或稍后重试') from None
-    # Until company tenant is pinned, only the configured administrator can establish it.
-    known=db.read('feishu_trusted_tenant')
-    expected=c.get('FEISHU_TENANT_KEY') or (known or {}).get('tenant')
-    is_admin=secrets.compare_digest(profile['open_id'],c['FEISHU_ADMIN_OPEN_ID'])
-    if expected and not secrets.compare_digest(profile['tenant_key'],expected): raise HTTPException(403,'当前飞书企业无权登录')
-    if not expected:
-        if not is_admin: raise HTTPException(403,'请由配置的管理员先完成登录')
+    # 任何飞书账号均可登录；新成员默认普通员工，首次登录自动分配默认商品，可在员工权限页调整。
+    is_config_admin=secrets.compare_digest(profile['open_id'],c['FEISHU_ADMIN_OPEN_ID'])
+    if is_config_admin and not db.read('feishu_trusted_tenant'):
         db.write('feishu_trusted_tenant',{'tenant':profile['tenant_key']})
     users=db.read('feishu_users',{})
-    users[profile['open_id']]={'name':str(profile.get('name') or '飞书用户')[:100], 'tenant':profile['tenant_key']}
+    previous=users.get(profile['open_id'],{})
+    is_new=profile['open_id'] not in users
+    users[profile['open_id']]={'name':str(profile.get('name') or '飞书用户')[:100], 'tenant':profile['tenant_key'],
+                               'role':'admin' if is_config_admin else previous.get('role','user')}
     db.write('feishu_users',users)
     session=secrets.token_urlsafe(32)
     with lock:
         now=time.time()
         for key in [k for k,v in sessions.items() if v['expires']<=now]: sessions.pop(key,None)
-        sessions[session]={'open_id':profile['open_id'],'tenant':profile['tenant_key'],'admin':is_admin,'expires':now+3600}
+        sessions[session]={'open_id':profile['open_id'],'tenant':profile['tenant_key'],'expires':now+3600}
     result=RedirectResponse('/?feishu_login=ok',status_code=303,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
     result.delete_cookie('feishu_flow',path='/api/auth/callback')
-    result.set_cookie('feishu_session',session,httponly=True,samesite='strict',max_age=3600,path='/api')
+    result.set_cookie('feishu_session',session,httponly=True,samesite='strict',max_age=3600,path='/api',secure=bool(c.get('_secure')))
     return result
 
 @router.get('/me')
 def me(feishu_session:str|None=Cookie(None)):
     with lock: value=sessions.get(feishu_session or '')
     if not value or value['expires']<=time.time(): raise HTTPException(401,'请先登录飞书')
-    return {'authenticated':True,'role':'admin' if value['admin'] else 'user','mode':'本机飞书登录'}
+    from .workspaces import memberships
+    spaces=memberships(value['open_id'])
+    active=next((x for x in spaces if x['id']==value.get('workspace_id')),None)
+    return {'authenticated':True,'role':active['role'] if active else None,'workspace':active,'workspaces':spaces,'mode':'飞书登录'}
 
 @router.post('/logout')
 def logout(response:Response,feishu_session:str|None=Cookie(None)):
