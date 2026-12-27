@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 from . import db
-from .demo import DEFAULTS, seed, add_missing_examples
+from .demo import DEFAULTS, seed, add_missing_examples, with_mock_logistics
 from .engine import forecast
 from .rules import resolve_params
 from .shipping import DEFAULT_CHANNELS, compare_channels, separate_countries
@@ -154,6 +154,7 @@ def all_rows(workspace):
     channels = separate_countries(ws.read(workspace, 'channels', {'channels': DEFAULT_CHANNELS})['channels'])
     rows = []
     for item in ws.read(workspace, 'items', {'items':[]})['items']:
+        item = with_mock_logistics(item)
         effective, sources = resolve_params(params, rules, item)
         result = forecast(item, effective)
         rows.append({**item, 'effective_params': effective, 'param_sources': sources, 'result': result,

@@ -2,6 +2,27 @@ from datetime import date, timedelta
 
 DEFAULTS = {'purchase':25, 'transport':40, 'receiving':7, 'safety':7, 'target_days':30, 'horizon':120}
 
+def with_mock_logistics(item):
+    """Supply illustrative logistics for built-in demo shipments without changing stored data."""
+    if not item.get('sku','').startswith('DEMO-') or not item.get('shop','').startswith('模拟店铺'):
+        return item
+    routes = [('海运',45),('铁运',30),('空运',12)] if item.get('site') != '英国' else [('海运',55),('卡航',25),('空运',10)]
+    shipments=[]
+    for index, shipment in enumerate(item.get('shipments',[])):
+        # Existing logistics fields, even partial ones, are authoritative.
+        if any(k in shipment for k in ('ship_date','arrival_date','shipping_method','transit_days')):
+            shipments.append(shipment); continue
+        try:
+            available=date.fromisoformat(shipment.get('available_date') or '')
+        except (TypeError, ValueError):
+            shipments.append(shipment); continue
+        method, duration=routes[(sum(map(ord,item['sku']))+index) % len(routes)]
+        arrival=available-timedelta(days=7)
+        shipments.append({**shipment,'ship_date':(arrival-timedelta(days=duration)).isoformat(),
+                          'arrival_date':arrival.isoformat(),'shipping_method':method,
+                          'transit_days':duration,'logistics_source':'mock'})
+    return {**item,'shipments':shipments}
+
 def extra_seed():
     """Synthetic products inspired by kitchen storage categories, never source inventory."""
     today = date.today()
